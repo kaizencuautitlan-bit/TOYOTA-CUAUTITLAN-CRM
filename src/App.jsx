@@ -1152,4 +1152,472 @@ export default function App() {
                       <input
                         type="text"
                         value={placa}
-                        onChange
+                        onChange={(e) => setPlaca(e.target.value)}
+                        placeholder="Ej. ABC-123-D"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm uppercase"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        VIN (Número de Serie - 17 caracteres)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={17}
+                        value={vin}
+                        onChange={(e) => setVin(e.target.value)}
+                        placeholder="Ej. 1HGCM82633A004352"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm uppercase"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Tipo de servicio <span className="text-red-600">*</span>
+                      </label>
+                      <select
+                        value={tipoServicio}
+                        onChange={(e) => setTipoServicio(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                      >
+                        <option value="Mantenimiento">Mantenimiento</option>
+                        <option value="Diagnóstico">Diagnóstico</option>
+                        <option value="Reparación">Reparación</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Fecha de cita <span className="text-red-600">*</span>
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={fechaDia}
+                        onChange={(e) => setFechaDia(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Horario deseado (07:00 a 17:00 hrs) <span className="text-red-600">*</span>
+                      </label>
+                      <select
+                        value={fechaHora}
+                        onChange={(e) => setFechaHora(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                      >
+                        {HORARIOS_SERVICIO.map((h) => (
+                          <option key={h} value={h}>
+                            {h} hrs
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={requiereValet}
+                          onChange={(e) => setRequiereValet(e.target.checked)}
+                          className="w-4 h-4 accent-red-600"
+                        />
+                        Requiere servicio de Valet (Sin costo)
+                      </label>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Comentarios adicionales
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={notas}
+                        onChange={(e) => setNotas(e.target.value)}
+                        placeholder="Detalles adicionales del servicio o vehículo..."
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={guardandoCita}
+                    className="w-full bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold py-2.5 rounded-lg text-sm transition"
+                  >
+                    {guardandoCita ? 'Guardando...' : 'Generar Cita y Código QR'}
+                  </button>
+                </form>
+
+                <div className="bg-white p-5 rounded-2xl border border-slate-200 flex flex-col items-center justify-center text-center space-y-3">
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Pase QR del Cliente
+                  </h2>
+                  {citaActualQR ? (
+                    <>
+                      <p className="font-bold text-sm text-slate-900">
+                        {citaActualQR.cliente_nombre}
+                      </p>
+                      <p className="text-xs font-semibold text-red-600">
+                        {citaActualQR.tipo_servicio} · {citaActualQR.modelo}
+                      </p>
+                      <div ref={qrCanvasRef} className="p-3 bg-white border border-slate-200 rounded-xl">
+                        <QRCodeCanvas value={String(citaActualQR.id)} size={180} level="H" />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={descargarQR}
+                        className="w-full bg-red-50 hover:bg-red-100 text-red-700 font-semibold py-2 rounded-lg text-xs"
+                      >
+                        Descargar QR para WhatsApp
+                      </button>
+                    </>
+                  ) : (
+                    <p className="text-xs text-slate-500">
+                      Registra una cita o selecciona una de la tabla para ver su QR.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Citas Registradas
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={filtroEstado}
+                      onChange={(e) => setFiltroEstado(e.target.value)}
+                      className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-semibold"
+                    >
+                      <option value="Todos">Todos los estados</option>
+                      {ESTADOS_RECEPCION.map((est) => (
+                        <option key={est} value={est}>
+                          {est}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={cargarCitas}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold hover:bg-slate-50"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Actualizar
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2.5 px-3">Cliente</th>
+                        <th className="py-2.5 px-3">Vehículo / VIN</th>
+                        <th className="py-2.5 px-3">Servicio</th>
+                        <th className="py-2.5 px-3">Fecha y Hora</th>
+                        <th className="py-2.5 px-3">Estado</th>
+                        <th className="py-2.5 px-3">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cargando ? (
+                        <tr>
+                          <td colSpan={6} className="py-4 text-center text-slate-500">
+                            Cargando citas...
+                          </td>
+                        </tr>
+                      ) : citasFiltradas.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-4 text-center text-slate-500">
+                            No hay citas para mostrar.
+                          </td>
+                        </tr>
+                      ) : (
+                        citasFiltradas.map((cita) => (
+                          <tr key={cita.id} className="border-b border-slate-100">
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-slate-900">{cita.cliente_nombre}</div>
+                              <div className="text-slate-500">{cita.telefono}</div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-semibold text-slate-800">
+                                {cita.modelo} {cita.placa ? `(${cita.placa})` : ''}
+                              </div>
+                              <div className="text-slate-500">VIN: {cita.vin || 'N/A'}</div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div>{cita.tipo_servicio}</div>
+                              {cita.requiere_valet && (
+                                <span className="text-red-600 font-semibold">Con Valet</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {cita.fecha_cita
+                                ? new Date(cita.fecha_cita).toLocaleString('es-MX', {
+                                    dateStyle: 'medium',
+                                    timeStyle: 'short',
+                                  })
+                                : ''}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {permisos.puedeCambiarEstado ? (
+                                <select
+                                  value={cita.estado || 'Pendiente'}
+                                  onChange={(e) => actualizarEstadoCita(cita.id, e.target.value)}
+                                  className="px-2 py-1 border border-slate-300 rounded-md text-xs bg-white font-semibold"
+                                >
+                                  {ESTADOS_RECEPCION.map((st) => (
+                                    <option key={st} value={st}>
+                                      {st}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className="font-semibold">{cita.estado || 'Pendiente'}</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setCitaActualQR(cita)}
+                                className="px-2.5 py-1 bg-red-50 text-red-700 rounded-md font-semibold hover:bg-red-100"
+                              >
+                                Ver QR
+                              </button>
+                              {permisos.puedeBorrarCita && (
+                                <button
+                                  type="button"
+                                  onClick={() => eliminarCita(cita.id)}
+                                  className="p-1 text-slate-400 hover:text-red-600"
+                                  title="Eliminar"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {seccionActiva === 'recepcion' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Validación por QR / Folio
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setEscanerActivo((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-semibold"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    {escanerActivo ? 'Cerrar cámara' : 'Escanear QR'}
+                  </button>
+                </div>
+
+                {escanerActivo && <div id="tc-qr-reader" className="w-full" />}
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={codigoManual}
+                    onChange={(e) => setCodigoManual(e.target.value)}
+                    placeholder="ID de cita, placa, teléfono o nombre..."
+                    className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => buscarCitaPorValor(codigoManual)}
+                    className="px-4 py-2 bg-red-600 text-white rounded-lg text-xs font-bold"
+                  >
+                    Buscar
+                  </button>
+                </div>
+
+                {citaEncontrada && (
+                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                    <div className="font-bold text-sm text-slate-900">
+                      {citaEncontrada.cliente_nombre} · {citaEncontrada.modelo}
+                    </div>
+                    <div className="text-slate-600">
+                      Estado actual: <strong>{citaEncontrada.estado}</strong>
+                    </div>
+                    {permisos.puedeCambiarEstado && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {ESTADOS_RECEPCION.map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => actualizarEstadoCita(citaEncontrada.id, st)}
+                            className="px-2.5 py-1 bg-white border border-slate-300 rounded-md font-semibold hover:bg-slate-100"
+                          >
+                            {st}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <form
+                onSubmit={handleRegistrarSinCita}
+                className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3"
+              >
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Registro Express Sin Cita
+                </h2>
+                <input
+                  type="text"
+                  required
+                  value={walkInNombre}
+                  onChange={(e) => setWalkInNombre(e.target.value)}
+                  placeholder="Nombre del cliente *"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+                <input
+                  type="tel"
+                  required
+                  value={walkInTelefono}
+                  onChange={(e) => setWalkInTelefono(e.target.value)}
+                  placeholder="Teléfono *"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+                <input
+                  type="email"
+                  value={walkInCorreo}
+                  onChange={(e) => setWalkInCorreo(e.target.value)}
+                  placeholder="Correo electrónico"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+                <input
+                  type="text"
+                  required
+                  value={walkInModelo}
+                  onChange={(e) => setWalkInModelo(e.target.value)}
+                  placeholder="Modelo del vehículo *"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+                <select
+                  value={walkInServicio}
+                  onChange={(e) => setWalkInServicio(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                >
+                  <option value="Mantenimiento">Mantenimiento</option>
+                  <option value="Diagnóstico">Diagnóstico</option>
+                  <option value="Reparación">Reparación</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={guardandoWalkIn}
+                  className="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-2.5 rounded-lg text-xs"
+                >
+                  {guardandoWalkIn ? 'Registrando...' : 'Registrar Sin Cita'}
+                </button>
+              </form>
+            </div>
+          )}
+
+          {seccionActiva === 'inbox' && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                <Bot className="w-4 h-4 text-red-600" />
+                <span>Inbox Omnicanal · Asistente Hansei</span>
+              </div>
+
+              <div className="space-y-2 max-h-80 overflow-y-auto p-3 bg-slate-50 rounded-xl border border-slate-200">
+                {mensajesInbox.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Escribe un mensaje para probar la respuesta automática de Hansei.
+                  </p>
+                ) : (
+                  mensajesInbox.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`p-2.5 rounded-xl text-xs max-w-lg ${
+                        m.emisor === 'agente'
+                          ? 'bg-red-600 text-white ml-auto'
+                          : 'bg-white border border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <div className="font-bold mb-0.5">
+                        {m.emisor === 'agente' ? `Agente (${m.destino})` : 'Hansei'} · {m.hora}
+                      </div>
+                      <div>{m.texto}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <form onSubmit={enviarMensajeWhatsApp} className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={telefonoDestino}
+                  onChange={(e) => setTelefonoDestino(e.target.value)}
+                  placeholder="Teléfono / Folio"
+                  className="px-3 py-2 border border-slate-300 rounded-lg text-xs w-44"
+                />
+                <input
+                  type="text"
+                  value={mensajeNuevo}
+                  onChange={(e) => setMensajeNuevo(e.target.value)}
+                  placeholder="Escribe un mensaje..."
+                  className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-red-600 text-white rounded-lg text-xs font-bold"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Enviar
+                </button>
+              </form>
+            </div>
+          )}
+
+          {seccionActiva === 'bitacora' && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+              <h2 className="text-base font-extrabold text-slate-900">
+                Bitácora de Sesión
+              </h2>
+              {bitacora.length === 0 ? (
+                <p className="text-xs text-slate-500">Sin movimientos registrados en esta sesión.</p>
+              ) : (
+                <ul className="space-y-1.5 text-xs">
+                  {bitacora.map((b) => (
+                    <li key={b.id} className="text-slate-700 border-b border-slate-100 pb-1.5">
+                      <strong>{b.hora}</strong> · {b.usuario}: {b.accion}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {!['dashboard', 'agenda', 'recepcion', 'inbox', 'bitacora'].includes(seccionActiva) && (
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-2">
+              <h2 className="text-base font-extrabold text-slate-900">
+                {MENU_LATERAL.find((m) => m.id === seccionActiva)?.label}
+              </h2>
+              <p className="text-xs text-slate-600">
+                Webhook de Make configurado en: <span className="font-mono font-semibold">{MAKE_WEBHOOK_URL}</span>
+              </p>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
