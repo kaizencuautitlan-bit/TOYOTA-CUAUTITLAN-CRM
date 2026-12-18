@@ -213,7 +213,6 @@ export default function App() {
   const [busquedaGlobal, setBusquedaGlobal] = useState('');
   const [filtroEstado, setFiltroEstado] = useState('Todos');
 
-  // Campos fieles al formulario original de citas
   const [clienteNombre, setClienteNombre] = useState('');
   const [telefono, setTelefono] = useState('');
   const [correo, setCorreo] = useState('');
@@ -232,7 +231,6 @@ export default function App() {
   const [guardandoCita, setGuardandoCita] = useState(false);
   const [citaActualQR, setCitaActualQR] = useState(null);
 
-  // Recepción QR / Sin cita
   const [escanerActivo, setEscanerActivo] = useState(false);
   const [codigoManual, setCodigoManual] = useState('');
   const [citaEncontrada, setCitaEncontrada] = useState(null);
@@ -243,12 +241,10 @@ export default function App() {
   const [walkInServicio, setWalkInServicio] = useState('Mantenimiento');
   const [guardandoWalkIn, setGuardandoWalkIn] = useState(false);
 
-  // Inbox omnicanal (sin datos inventados precargados)
   const [mensajesInbox, setMensajesInbox] = useState([]);
   const [telefonoDestino, setTelefonoDestino] = useState('');
   const [mensajeNuevo, setMensajeNuevo] = useState('');
 
-  // Bitácora real de acciones en la sesión
   const [bitacora, setBitacora] = useState([]);
 
   const qrCanvasRef = useRef(null);
@@ -750,7 +746,7 @@ export default function App() {
 
     setMensajesInbox((prev) => [...prev, msgAgente, msgHansei]);
     setMensajeNuevo('');
-    registrarBitacora(`Envió mensaje en Inbox Omnicanal con respuesta de Hansei`);
+    registrarBitacora('Envió mensaje en Inbox Omnicanal con respuesta de Hansei');
   };
 
   const citasFiltradas = useMemo(() => {
@@ -1156,233 +1152,4 @@ export default function App() {
                       <input
                         type="text"
                         value={placa}
-                        onChange={(e) => setPlaca(e.target.value)}
-                        placeholder="Ej. ABC-123-D"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm uppercase"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        VIN (Número de Serie - 17 caracteres)
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={17}
-                        value={vin}
-                        onChange={(e) => setVin(e.target.value)}
-                        placeholder="Ej. 1HGCM82633A004352"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm uppercase"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Tipo de servicio <span className="text-red-600">*</span>
-                      </label>
-                      <select
-                        value={tipoServicio}
-                        onChange={(e) => setTipoServicio(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                      >
-                        <option value="Mantenimiento">Mantenimiento</option>
-                        <option value="Diagnóstico">Diagnóstico</option>
-                        <option value="Reparación">Reparación</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Fecha de cita <span className="text-red-600">*</span>
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={fechaDia}
-                        onChange={(e) => setFechaDia(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Horario deseado (07:00 a 17:00 hrs) <span className="text-red-600">*</span>
-                      </label>
-                      <select
-                        value={fechaHora}
-                        onChange={(e) => setFechaHora(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                      >
-                        {HORARIOS_SERVICIO.map((h) => (
-                          <option key={h} value={h}>
-                            {h} hrs
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={requiereValet}
-                          onChange={(e) => setRequiereValet(e.target.checked)}
-                          className="w-4 h-4 accent-red-600"
-                        />
-                        Requiere servicio de Valet (Sin costo)
-                      </label>
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Comentarios adicionales
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={notas}
-                        onChange={(e) => setNotas(e.target.value)}
-                        placeholder="Detalles adicionales del servicio o vehículo..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={guardandoCita}
-                    className="w-full bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold py-2.5 rounded-lg text-sm transition"
-                  >
-                    {guardandoCita ? 'Guardando...' : 'Generar Cita y Código QR'}
-                  </button>
-                </form>
-
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 flex flex-col items-center justify-center text-center space-y-3">
-                  <h2 className="text-base font-extrabold text-slate-900">
-                    Pase QR del Cliente
-                  </h2>
-                  {citaActualQR ? (
-                    <>
-                      <p className="font-bold text-sm text-slate-900">
-                        {citaActualQR.cliente_nombre}
-                      </p>
-                      <p className="text-xs font-semibold text-red-600">
-                        {citaActualQR.tipo_servicio} · {citaActualQR.modelo}
-                      </p>
-                      <div ref={qrCanvasRef} className="p-3 bg-white border border-slate-200 rounded-xl">
-                        <QRCodeCanvas value={String(citaActualQR.id)} size={180} level="H" />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={descargarQR}
-                        className="w-full bg-red-50 hover:bg-red-100 text-red-700 font-semibold py-2 rounded-lg text-xs"
-                      >
-                        Descargar QR para WhatsApp
-                      </button>
-                    </>
-                  ) : (
-                    <p className="text-xs text-slate-500">
-                      Registra una cita o selecciona una de la tabla para ver su QR.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-extrabold text-slate-900">
-                    Citas Registradas
-                  </h2>
-                  <div className="flex items-center gap-2">
-                    <select
-                      value={filtroEstado}
-                      onChange={(e) => setFiltroEstado(e.target.value)}
-                      className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-semibold"
-                    >
-                      <option value="Todos">Todos los estados</option>
-                      {ESTADOS_RECEPCION.map((est) => (
-                        <option key={est} value={est}>
-                          {est}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={cargarCitas}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold hover:bg-slate-50"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Actualizar
-                    </button>
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-slate-500">
-                        <th className="py-2.5 px-3">Cliente</th>
-                        <th className="py-2.5 px-3">Vehículo / VIN</th>
-                        <th className="py-2.5 px-3">Servicio</th>
-                        <th className="py-2.5 px-3">Fecha y Hora</th>
-                        <th className="py-2.5 px-3">Estado</th>
-                        <th className="py-2.5 px-3">Acciones</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {cargando ? (
-                        <tr>
-                          <td colSpan={6} className="py-4 text-center text-slate-500">
-                            Cargando citas...
-                          </td>
-                        </tr>
-                      ) : citasFiltradas.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-4 text-center text-slate-500">
-                            No hay citas para mostrar.
-                          </td>
-                        </tr>
-                      ) : (
-                        citasFiltradas.map((cita) => (
-                          <tr key={cita.id} className="border-b border-slate-100">
-                            <td className="py-2.5 px-3">
-                              <div className="font-bold text-slate-900">{cita.cliente_nombre}</div>
-                              <div className="text-slate-500">{cita.telefono}</div>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="font-semibold text-slate-800">
-                                {cita.modelo} {cita.placa ? `(${cita.placa})` : ''}
-                              </div>
-                              <div className="text-slate-500">VIN: {cita.vin || 'N/A'}</div>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div>{cita.tipo_servicio}</div>
-                              {cita.requiere_valet && (
-                                <span className="text-red-600 font-semibold">Con Valet</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3">
-                              {cita.fecha_cita
-                                ? new Date(cita.fecha_cita).toLocaleString('es-MX', {
-                                    dateStyle: 'medium',
-                                    timeStyle: 'short',
-                                  })
-                                : ''}
-                            </td>
-                            <td className="py-2.5 px-3">
-                              {permisos.puedeCambiarEstado ? (
-                                <select
-                                  value={cita.estado || 'Pendiente'}
-                                  onChange={(e) => actualizarEstadoCita(cita.id, e.target.value)}
-                                  className="px-2 py-1 border border-slate-300 rounded-md text-xs bg-white font-semibold"
-                                >
-                                  {ESTADOS_RECEPCION.map((st) => (
-                                    <option key={st} value={st}>
-                                      {st}
-                                    </option>
-                                  ))}
-                                </select>
-                              ) : (
-                                <span className="font-semibold">{cita.estado || 'Pendiente'}</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 flex items-center gap-2">
+                        onChange
