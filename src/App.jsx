@@ -45,6 +45,9 @@ const MAKE_WEBHOOK_URL =
   import.meta.env.VITE_MAKE_WEBHOOK_URL ||
   'https://hook.us2.make.com/b87jnhk99qm05xvvpk16l27hxyarpksn';
 
+const WHATSAPP_META_NUMERO =
+  import.meta.env.VITE_WHATSAPP_META_NUMBER || '+52 55 8920 4400';
+
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const LOGO_URL = '/CUAUTITLAN.png';
@@ -54,6 +57,13 @@ const PERFILES_DISPONIBLES = [
   'COORDINADOR DE CITAS',
   'GERENCIA',
   'ADMINISTRATIVO',
+];
+
+const AGENTES_CITAS = [
+  'Ana Laura Torres',
+  'Luis Ángel Morales',
+  'Karla Patricia Ortiz',
+  'Guillermo "Memo" Ruiz',
 ];
 
 const HORARIOS_SERVICIO = (() => {
@@ -69,14 +79,14 @@ const HORARIOS_SERVICIO = (() => {
 const ESTADOS_RECEPCION = [
   'Pendiente',
   'En recepción',
-  'Asistió',
+  'Recepción',
   'Llegó tarde',
-  'No asistió',
+  'No show',
   'Sin cita',
 ];
 
 const MENU_LATERAL = [
-  { id: 'dashboard', label: 'Dashboard Gerencial', icon: LayoutDashboard },
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'agenda', label: 'Agenda de Citas', icon: Calendar, badgeTipo: 'citas' },
   {
     id: 'recepcion',
@@ -151,6 +161,33 @@ function generarRespuestaHansei(mensajeUsuario) {
   return 'Soy Hansei de CRM TOYOTA CUAUTITLÁN. Un asesor revisará tu mensaje para darte seguimiento.';
 }
 
+function estaEnPeriodo(fechaIso, periodo) {
+  if (!fechaIso) return true;
+  const fecha = new Date(fechaIso);
+  if (Number.isNaN(fecha.getTime())) return true;
+  const ahora = new Date();
+
+  if (periodo === 'diario') {
+    return (
+      fecha.getFullYear() === ahora.getFullYear() &&
+      fecha.getMonth() === ahora.getMonth() &&
+      fecha.getDate() === ahora.getDate()
+    );
+  }
+  if (periodo === 'semanal') {
+    const hace7Dias = new Date(ahora);
+    hace7Dias.setDate(ahora.getDate() - 7);
+    return fecha >= hace7Dias;
+  }
+  if (periodo === 'mensual') {
+    return (
+      fecha.getFullYear() === ahora.getFullYear() &&
+      fecha.getMonth() === ahora.getMonth()
+    );
+  }
+  return fecha.getFullYear() === ahora.getFullYear();
+}
+
 async function enviarCitaAMake({
   nombre,
   telefono,
@@ -161,6 +198,7 @@ async function enviarCitaAMake({
   tipoServicio,
   fechaDia,
   fechaHora,
+  agenteCitas,
   requiereValet,
   comentariosAdicionales,
   testMode = false,
@@ -181,6 +219,7 @@ async function enviarCitaAMake({
         tipo_servicio: String(tipoServicio || '').trim(),
         fecha_cita: String(fechaDia || '').trim(),
         horario_deseado: fechaHora ? `${fechaHora} hrs` : '',
+        agente_citas: String(agenteCitas || '').trim(),
         requiere_valet: Boolean(requiereValet),
         comentarios_adicionales: String(comentariosAdicionales || '').trim(),
       }),
@@ -205,7 +244,8 @@ export default function App() {
   const [errorLogin, setErrorLogin] = useState('');
   const [iniciandoSesion, setIniciandoSesion] = useState(false);
 
-  const [seccionActiva, setSeccionActiva] = useState('agenda');
+  const [seccionActiva, setSeccionActiva] = useState('dashboard');
+  const [periodoReporte, setPeriodoReporte] = useState('diario');
   const [citas, setCitas] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
@@ -220,6 +260,7 @@ export default function App() {
   const [placa, setPlaca] = useState('');
   const [vin, setVin] = useState('');
   const [tipoServicio, setTipoServicio] = useState('Mantenimiento');
+  const [agenteCitas, setAgenteCitas] = useState(AGENTES_CITAS[0]);
   const [fechaDia, setFechaDia] = useState(() => {
     const hoy = new Date();
     hoy.setMinutes(hoy.getMinutes() - hoy.getTimezoneOffset());
@@ -508,6 +549,7 @@ export default function App() {
       placa: placa.trim().toUpperCase(),
       vin: vin.trim().toUpperCase(),
       tipo_servicio: tipoServicio,
+      agente_citas: agenteCitas,
       fecha_cita: fechaCompleta,
       requiere_valet: requiereValet,
       notas: notas.trim(),
@@ -533,6 +575,7 @@ export default function App() {
         tipoServicio,
         fechaDia,
         fechaHora,
+        agenteCitas,
         requiereValet,
         comentariosAdicionales: notas,
         testMode: false,
@@ -547,7 +590,7 @@ export default function App() {
       setVin('');
       setRequiereValet(false);
       setNotas('');
-      registrarBitacora(`Registró cita para ${data.cliente_nombre} (ID: ${data.id})`);
+      registrarBitacora(`Registró cita para ${data.cliente_nombre} (${agenteCitas})`);
       mostrarAviso('Cita registrada y código QR generado.');
       await cargarCitas();
     } catch (err) {
@@ -640,6 +683,7 @@ export default function App() {
       correo: walkInCorreo.trim(),
       modelo: walkInModelo.trim(),
       tipo_servicio: walkInServicio,
+      agente_citas: agenteCitas,
       fecha_cita: new Date().toISOString(),
       estado: 'Sin cita',
     };
@@ -669,12 +713,13 @@ export default function App() {
     }
   };
 
-  const exportarCsv = () => {
+  const exportarExcelCsv = () => {
     if (!permisos.puedeExportar) {
       setErrorMsg('Tu perfil no tiene permiso para exportar datos.');
       return;
     }
     const encabezados = [
+      'Periodo',
       'ID',
       'Cliente',
       'Telefono',
@@ -682,12 +727,14 @@ export default function App() {
       'Modelo',
       'Placa',
       'VIN',
+      'Agente_Citas',
       'Tipo_Servicio',
       'Fecha_Cita',
       'Valet',
       'Estado',
     ];
-    const filas = citas.map((c) => [
+    const filas = citasPeriodo.map((c) => [
+      periodoReporte,
       c.id || '',
       c.cliente_nombre || '',
       c.telefono || '',
@@ -695,6 +742,7 @@ export default function App() {
       c.modelo || '',
       c.placa || '',
       c.vin || '',
+      c.agente_citas || 'Sin asignar',
       c.tipo_servicio || '',
       c.fecha_cita || '',
       c.requiere_valet ? 'Si' : 'No',
@@ -706,16 +754,27 @@ export default function App() {
       )
       .join('\n');
 
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([`\uFEFF${csv}`], {
+      type: 'text/csv;charset=utf-8;',
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Citas-CRM-Toyota-Cuautitlan-${new Date()
+    a.download = `Reporte-${periodoReporte}-CRM-Toyota-Cuautitlan-${new Date()
       .toISOString()
       .slice(0, 10)}.csv`;
     a.click();
-    registrarBitacora('Exportó reporte CSV de citas');
-    mostrarAviso('Reporte CSV descargado.');
+    registrarBitacora(`Exportó reporte ${periodoReporte} en Excel/CSV`);
+    mostrarAviso(`Reporte ${periodoReporte} descargado para Excel.`);
+  };
+
+  const exportarPdf = () => {
+    if (!permisos.puedeExportar) {
+      setErrorMsg('Tu perfil no tiene permiso para exportar reportes.');
+      return;
+    }
+    registrarBitacora(`Generó vista de impresión/PDF (${periodoReporte})`);
+    window.print();
   };
 
   const enviarMensajeWhatsApp = (e) => {
@@ -730,7 +789,7 @@ export default function App() {
 
     const msgAgente = {
       id: `m-${Date.now()}`,
-      destino: telefonoDestino.trim() || 'General',
+      destino: telefonoDestino.trim() || WHATSAPP_META_NUMERO,
       emisor: 'agente',
       texto: limpio,
       hora,
@@ -738,7 +797,7 @@ export default function App() {
 
     const msgHansei = {
       id: `h-${Date.now() + 1}`,
-      destino: telefonoDestino.trim() || 'General',
+      destino: telefonoDestino.trim() || WHATSAPP_META_NUMERO,
       emisor: 'hansei',
       texto: generarRespuestaHansei(limpio),
       hora,
@@ -746,8 +805,13 @@ export default function App() {
 
     setMensajesInbox((prev) => [...prev, msgAgente, msgHansei]);
     setMensajeNuevo('');
-    registrarBitacora('Envió mensaje en Inbox Omnicanal con respuesta de Hansei');
+    registrarBitacora('Envió mensaje por WhatsApp Business Meta API');
   };
+
+  const citasPeriodo = useMemo(
+    () => citas.filter((c) => estaEnPeriodo(c.fecha_cita || c.created_at, periodoReporte)),
+    [citas, periodoReporte]
+  );
 
   const citasFiltradas = useMemo(() => {
     return citas.filter((c) => {
@@ -767,17 +831,18 @@ export default function App() {
   }, [citas, busquedaGlobal, filtroEstado]);
 
   const metricas = useMemo(() => {
-    const total = citas.length;
-    const pendientes = citas.filter(
-      (c) => !c.estado || c.estado === 'Pendiente'
+    const base = citasPeriodo;
+    const total = base.length;
+    const recepcion = base.filter(
+      (c) => c.estado === 'Recepción' || c.estado === 'En recepción' || c.estado === 'Asistió'
     ).length;
-    const asistieron = citas.filter(
-      (c) => c.estado === 'Asistió' || c.estado === 'En recepción'
+    const llegaronTarde = base.filter((c) => c.estado === 'Llegó tarde').length;
+    const noShow = base.filter(
+      (c) => c.estado === 'No show' || c.estado === 'No asistió'
     ).length;
-    const sinCita = citas.filter((c) => c.estado === 'Sin cita').length;
 
     const conteoModelos = {};
-    citas.forEach((c) => {
+    base.forEach((c) => {
       const mod = c.modelo || 'Sin modelo';
       conteoModelos[mod] = (conteoModelos[mod] || 0) + 1;
     });
@@ -787,8 +852,38 @@ export default function App() {
       .sort((a, b) => b.cantidad - a.cantidad)
       .slice(0, 6);
 
-    return { total, pendientes, asistieron, sinCita, graficaModelos };
-  }, [citas]);
+    const rendimientoAgentes = AGENTES_CITAS.map((nombre) => {
+      const asignadas = base.filter((c) => c.agente_citas === nombre);
+      const asistieronAgente = asignadas.filter(
+        (c) => c.estado === 'Recepción' || c.estado === 'En recepción' || c.estado === 'Asistió'
+      ).length;
+      const tardeAgente = asignadas.filter((c) => c.estado === 'Llegó tarde').length;
+      const noShowAgente = asignadas.filter(
+        (c) => c.estado === 'No show' || c.estado === 'No asistió'
+      ).length;
+      const tasa =
+        asignadas.length > 0
+          ? Math.round((asistieronAgente / asignadas.length) * 100)
+          : 0;
+
+      return {
+        nombre,
+        total: asignadas.length,
+        tasa,
+        tarde: tardeAgente,
+        noShow: noShowAgente,
+      };
+    });
+
+    return {
+      total,
+      recepcion,
+      llegaronTarde,
+      noShow,
+      graficaModelos,
+      rendimientoAgentes,
+    };
+  }, [citasPeriodo]);
 
   if (verificandoSesion) {
     return (
@@ -888,7 +983,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#f4f6f9] text-slate-900 flex flex-col md:flex-row">
-      <aside className="w-full md:w-72 bg-[#0b1120] text-slate-200 flex flex-col justify-between shrink-0">
+      <aside className="w-full md:w-72 bg-[#0b1120] text-slate-200 flex flex-col justify-between shrink-0 print:hidden">
         <div>
           <div className="p-4 border-b border-slate-800/80 bg-white">
             <img
@@ -971,12 +1066,15 @@ export default function App() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-white border-b border-slate-200 px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
+        <header className="bg-white border-b border-slate-200 px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-3 print:hidden">
+          <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-lg md:text-xl font-extrabold text-slate-900">
-              {MENU_LATERAL.find((m) => m.id === seccionActiva)?.label ||
-                'CRM TOYOTA CUAUTITLÁN'}
+              {MENU_LATERAL.find((m) => m.id === seccionActiva)?.label || 'Dashboard'}
             </h1>
+            <span className="inline-flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 text-emerald-700 px-2.5 py-1 rounded-full text-[11px] font-bold">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              WhatsApp Meta: {WHATSAPP_META_NUMERO}
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -988,14 +1086,24 @@ export default function App() {
             </div>
 
             {permisos.puedeExportar && (
-              <button
-                type="button"
-                onClick={exportarCsv}
-                className="inline-flex items-center gap-1.5 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Exportar CSV
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={exportarExcelCsv}
+                  className="inline-flex items-center gap-1.5 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={exportarPdf}
+                  className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 px-3 py-1.5 rounded-xl text-xs font-semibold text-white"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  PDF
+                </button>
+              </>
             )}
 
             <div className="relative">
@@ -1017,14 +1125,14 @@ export default function App() {
 
         <main className="flex-1 p-4 md:p-6 overflow-y-auto space-y-4">
           {avisoOk && (
-            <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-xl text-xs font-semibold">
+            <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-xl text-xs font-semibold print:hidden">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{avisoOk}</span>
             </div>
           )}
 
           {errorMsg && (
-            <div className="flex items-center justify-between gap-2 bg-red-50 border border-red-200 text-red-800 px-4 py-2.5 rounded-xl text-xs font-medium">
+            <div className="flex items-center justify-between gap-2 bg-red-50 border border-red-200 text-red-800 px-4 py-2.5 rounded-xl text-xs font-medium print:hidden">
               <div className="flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{errorMsg}</span>
@@ -1041,37 +1149,95 @@ export default function App() {
 
           {seccionActiva === 'dashboard' && (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white p-4 rounded-2xl border border-slate-200">
-                  <p className="text-xs text-slate-500 font-semibold">Total de Citas</p>
-                  <p className="text-2xl font-extrabold text-slate-900 mt-1">{metricas.total}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-3.5 rounded-2xl border border-slate-200">
+                <div className="text-xs font-bold text-slate-700">
+                  Reporte gerencial · Corte:{' '}
+                  <span className="uppercase text-red-600">{periodoReporte}</span>
                 </div>
-                <div className="bg-white p-4 rounded-2xl border border-slate-200">
-                  <p className="text-xs text-slate-500 font-semibold">Pendientes</p>
-                  <p className="text-2xl font-extrabold text-amber-600 mt-1">{metricas.pendientes}</p>
-                </div>
-                <div className="bg-white p-4 rounded-2xl border border-slate-200">
-                  <p className="text-xs text-slate-500 font-semibold">Asistieron / Recepción</p>
-                  <p className="text-2xl font-extrabold text-emerald-600 mt-1">{metricas.asistieron}</p>
-                </div>
-                <div className="bg-white p-4 rounded-2xl border border-slate-200">
-                  <p className="text-xs text-slate-500 font-semibold">Sin Cita</p>
-                  <p className="text-2xl font-extrabold text-slate-700 mt-1">{metricas.sinCita}</p>
+                <div className="inline-flex rounded-xl bg-slate-100 p-1 gap-1">
+                  {[
+                    { id: 'diario', label: 'Diario' },
+                    { id: 'semanal', label: 'Semanal' },
+                    { id: 'mensual', label: 'Mensual' },
+                    { id: 'anual', label: 'Anual' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setPeriodoReporte(tab.id)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                        periodoReporte === tab.id
+                          ? 'bg-red-600 text-white'
+                          : 'text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div className="bg-white p-5 rounded-2xl border border-slate-200">
-                <h2 className="text-sm font-bold text-slate-800 mb-3">Citas por Modelo</h2>
-                <div className="h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={metricas.graficaModelos}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="modelo" />
-                      <YAxis allowDecimals={false} />
-                      <Tooltip />
-                      <Bar dataKey="cantidad" fill="#dc2626" radius={[6, 6, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white p-4 rounded-2xl border border-slate-200">
+                  <p className="text-xs text-slate-500 font-semibold">Citas Generadas</p>
+                  <p className="text-2xl font-extrabold text-slate-900 mt-1">{metricas.total}</p>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-slate-200">
+                  <p className="text-xs text-slate-500 font-semibold">Recepción</p>
+                  <p className="text-2xl font-extrabold text-emerald-600 mt-1">{metricas.recepcion}</p>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-slate-200">
+                  <p className="text-xs text-slate-500 font-semibold">Llegaron tarde</p>
+                  <p className="text-2xl font-extrabold text-amber-600 mt-1">{metricas.llegaronTarde}</p>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-slate-200">
+                  <p className="text-xs text-slate-500 font-semibold">No show</p>
+                  <p className="text-2xl font-extrabold text-red-600 mt-1">{metricas.noShow}</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200">
+                  <h2 className="text-sm font-bold text-slate-800 mb-3">Citas por Modelo</h2>
+                  <div className="h-64">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={metricas.graficaModelos}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="modelo" />
+                        <YAxis allowDecimals={false} />
+                        <Tooltip />
+                        <Bar dataKey="cantidad" fill="#dc2626" radius={[6, 6, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+                  <h2 className="text-sm font-bold text-slate-800">
+                    Área de Citas (4 Asesores)
+                  </h2>
+                  <div className="space-y-3">
+                    {metricas.rendimientoAgentes.map((ag) => (
+                      <div key={ag.nombre} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-800">{ag.nombre}</span>
+                          <span className="font-extrabold text-slate-900">{ag.total} citas</span>
+                        </div>
+                        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 rounded-full"
+                            style={{ width: `${Math.min(100, ag.tasa)}%` }}
+                          />
+                        </div>
+                        <div className="flex justify-between text-[11px] text-slate-500">
+                          <span>Recepción: {ag.tasa}%</span>
+                          <span>
+                            Tarde: {ag.tarde} · No show: {ag.noShow}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1158,7 +1324,24 @@ export default function App() {
                       />
                     </div>
 
-                    <div className="sm:col-span-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Asesor de citas <span className="text-red-600">*</span>
+                      </label>
+                      <select
+                        value={agenteCitas}
+                        onChange={(e) => setAgenteCitas(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                      >
+                        {AGENTES_CITAS.map((ag) => (
+                          <option key={ag} value={ag}>
+                            {ag}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
                         VIN (Número de Serie - 17 caracteres)
                       </label>
@@ -1318,7 +1501,7 @@ export default function App() {
                       <tr className="border-b border-slate-200 text-slate-500">
                         <th className="py-2.5 px-3">Cliente</th>
                         <th className="py-2.5 px-3">Vehículo / VIN</th>
-                        <th className="py-2.5 px-3">Servicio</th>
+                        <th className="py-2.5 px-3">Asesor</th>
                         <th className="py-2.5 px-3">Fecha y Hora</th>
                         <th className="py-2.5 px-3">Estado</th>
                         <th className="py-2.5 px-3">Acciones</th>
@@ -1350,11 +1533,8 @@ export default function App() {
                               </div>
                               <div className="text-slate-500">VIN: {cita.vin || 'N/A'}</div>
                             </td>
-                            <td className="py-2.5 px-3">
-                              <div>{cita.tipo_servicio}</div>
-                              {cita.requiere_valet && (
-                                <span className="text-red-600 font-semibold">Con Valet</span>
-                              )}
+                            <td className="py-2.5 px-3 font-medium text-slate-700">
+                              {cita.agente_citas || 'Sin asignar'}
                             </td>
                             <td className="py-2.5 px-3">
                               {cita.fecha_cita
@@ -1532,9 +1712,14 @@ export default function App() {
 
           {seccionActiva === 'inbox' && (
             <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
-              <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-                <Bot className="w-4 h-4 text-red-600" />
-                <span>Inbox Omnicanal · Asistente Hansei</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                  <Bot className="w-4 h-4 text-red-600" />
+                  <span>Inbox Omnicanal · WhatsApp Business Meta API</span>
+                </div>
+                <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                  Número oficial: {WHATSAPP_META_NUMERO}
+                </span>
               </div>
 
               <div className="space-y-2 max-h-80 overflow-y-auto p-3 bg-slate-50 rounded-xl border border-slate-200">
@@ -1612,7 +1797,8 @@ export default function App() {
                 {MENU_LATERAL.find((m) => m.id === seccionActiva)?.label}
               </h2>
               <p className="text-xs text-slate-600">
-                Webhook de Make configurado en: <span className="font-mono font-semibold">{MAKE_WEBHOOK_URL}</span>
+                Webhook de Make configurado en:{' '}
+                <span className="font-mono font-semibold">{MAKE_WEBHOOK_URL}</span>
               </p>
             </div>
           )}
