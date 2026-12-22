@@ -31,6 +31,8 @@ import {
   AlertCircle,
   Trash2,
   Clock,
+  Folder,
+  FolderOpen,
 } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
@@ -158,6 +160,37 @@ function normalizarTelefonoMX(tel) {
   return digitos;
 }
 
+function obtenerFechaHoraLocal(isoString) {
+  if (!isoString) return null;
+  const f = new Date(isoString);
+  if (Number.isNaN(f.getTime())) return null;
+  const yyyy = f.getFullYear();
+  const mm = String(f.getMonth() + 1).padStart(2, '0');
+  const dd = String(f.getDate()).padStart(2, '0');
+  const hh = String(f.getHours()).padStart(2, '0');
+  const min = String(f.getMinutes()).padStart(2, '0');
+  return { fecha: `${yyyy}-${mm}-${dd}`, hora: `${hh}:${min}` };
+}
+
+function extraerAnioModelo(modelo) {
+  const match = String(modelo || '').match(/\b(19|20)\d{2}\b/);
+  return match ? match[0] : 'N/E';
+}
+
+function calcularProximoServicio(fechaIso) {
+  if (!fechaIso) return null;
+  const ultima = new Date(fechaIso);
+  if (Number.isNaN(ultima.getTime())) return null;
+  const proxima = new Date(ultima);
+  proxima.setMonth(proxima.getMonth() + 6);
+  const diffDias = Math.ceil((proxima.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+  return {
+    fechaTexto: proxima.toLocaleDateString('es-MX', { dateStyle: 'medium' }),
+    vencido: diffDias <= 0,
+    diasRestantes: diffDias,
+  };
+}
+
 function calcularVentana24h(mensajes) {
   const ultimoEntrante = [...(mensajes || [])]
     .reverse()
@@ -276,6 +309,7 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState('');
   const [avisoOk, setAvisoOk] = useState('');
   const [busquedaExpediente, setBusquedaExpediente] = useState('');
+  const [carpetaAbiertaKey, setCarpetaAbiertaKey] = useState('');
   const [filtroEstado, setFiltroEstado] = useState('Todos');
 
   const [clienteNombre, setClienteNombre] = useState('');
@@ -326,6 +360,33 @@ export default function App() {
     () => obtenerPermisosPorPerfil(perfilActivo),
     [perfilActivo]
   );
+
+  // Horarios ya apartados para la fecha seleccionada (excluye registros "Sin cita")
+  const horariosOcupadosFecha = useMemo(() => {
+    const ocupados = new Set();
+    citas.forEach((c) => {
+      if (c.estado === 'Sin cita') return;
+      const parsed = obtenerFechaHoraLocal(c.fecha_cita);
+      if (parsed && parsed.fecha === fechaDia) {
+        ocupados.add(parsed.hora);
+      }
+    });
+    return ocupados;
+  }, [citas, fechaDia]);
+
+  const horariosDisponibles = useMemo(
+    () => HORARIOS_SERVICIO.filter((h) => !horariosOcupadosFecha.has(h)),
+    [horariosOcupadosFecha]
+  );
+
+  // Si el horario seleccionado ya se apartó o cambió la fecha, selecciona el primero libre
+  useEffect(() => {
+    if (horariosDisponibles.length === 0) {
+      setFechaHora('');
+    } else if (!horariosDisponibles.includes(fechaHora)) {
+      setFechaHora(horariosDisponibles[0]);
+    }
+  }, [horariosDisponibles, fechaHora]);
 
   const registrarBitacora = (accion) => {
     const hora = new Date().toLocaleTimeString('es-MX', {
@@ -587,7 +648,12 @@ export default function App() {
       !fechaDia ||
       !fechaHora
     ) {
-      setErrorMsg('Completa todos los campos obligatorios marcados con *.');
+      setErrorMsg('Completa todos los campos obligatorios marcados con * (y elige un horario disponible).');
+      return;
+    }
+
+    if (horariosOcupadosFecha.has(fechaHora)) {
+      setErrorMsg(`El horario ${fechaHora} hrs del ${fechaDia} ya está apartado. Selecciona otro.`);
       return;
     }
 
@@ -645,8 +711,8 @@ export default function App() {
       setVin('');
       setRequiereValet(false);
       setNotas('');
-      registrarBitacora(`Registró cita para ${data.cliente_nombre} (${agenteCitas})`);
-      mostrarAviso('Cita registrada y código QR generado.');
+      registrarBitacora(`Registró cita para ${data.cliente_nombre} (${agenteCitas}) el ${fechaDia} ${fechaHora}`);
+      mostrarAviso(`Cita registrada y horario ${fechaHora} hrs apartado.`);
       await cargarCitas();
     } catch (err) {
       setErrorMsg(err?.message || 'Error al guardar la cita en Supabase.');
@@ -993,19 +1059,72 @@ export default function App() {
     });
   }, [citas, filtroEstado]);
 
-  const expedientesFiltrados = useMemo(() => {
-    const texto = busquedaExpediente.trim().toLowerCase();
-    return citas.filter((c) => {
-      if (!texto) return true;
-      return (
-        String(c.cliente_nombre || '').toLowerCase().includes(texto) ||
-        String(c.id || '').toLowerCase().includes(texto) ||
-        String(c.modelo || '').toLowerCase().includes(texto) ||
-        String(c.placa || '').toLowerCase().includes(texto) ||
-        String(c.vin || '').toLowerCase().includes(texto) ||
-        String(c.telefono || '').toLowerCase().includes(texto)
-      );
+  // Agrupación de expedientes en "carpetitas" por VIN (o placa/teléfono si no hay VIN)
+  const carpetasExpedientes = useMemo(() => {
+    const mapa = new Map();
+
+    const ordenadas = [...citas].sort(
+      (a, b) =>
+        new Date(b.fecha_cita || b.created_at || 0) -
+        new Date(a.fecha_cita || a.created_at || 0)
+    );
+
+    ordenadas.forEach((c) => {
+      const vinLimpio = String(c.vin || '').trim().toUpperCase();
+      const placaLimpia = String(c.placa || '').trim().toUpperCase();
+      const telLimpio = String(c.telefono || '').replace(/\D/g, '').slice(-10);
+
+      const key = vinLimpio
+        ? `VIN:${vinLimpio}`
+        : placaLimpia
+        ? `PLACA:${placaLimpia}`
+        : `TEL:${telLimpio || c.id}`;
+
+      if (!mapa.has(key)) {
+        mapa.set(key, {
+          key,
+          vin: vinLimpio || 'Sin VIN registrado',
+          tieneVin: Boolean(vinLimpio),
+          modelo: c.modelo || 'Sin modelo',
+          anio: extraerAnioModelo(c.modelo),
+          placa: placaLimpia || 'N/A',
+          cliente: c.cliente_nombre || 'Sin nombre',
+          telefono: c.telefono || '',
+          correo: c.correo || '',
+          ultimaVisita: c.fecha_cita || c.created_at,
+          ultimoServicio: c.tipo_servicio || 'Sin especificar',
+          visitas: [],
+        });
+      }
+
+      const carpeta = mapa.get(key);
+      if (carpeta.placa === 'N/A' && placaLimpia) carpeta.placa = placaLimpia;
+      if (carpeta.anio === 'N/E' && extraerAnioModelo(c.modelo) !== 'N/E') {
+        carpeta.anio = extraerAnioModelo(c.modelo);
+      }
+      carpeta.visitas.push(c);
     });
+
+    const texto = busquedaExpediente.trim().toLowerCase();
+    return Array.from(mapa.values())
+      .map((carpeta) => ({
+        ...carpeta,
+        proximoServicio: calcularProximoServicio(carpeta.ultimaVisita),
+      }))
+      .filter((carpeta) => {
+        if (!texto) return true;
+        return (
+          carpeta.vin.toLowerCase().includes(texto) ||
+          carpeta.cliente.toLowerCase().includes(texto) ||
+          carpeta.modelo.toLowerCase().includes(texto) ||
+          carpeta.placa.toLowerCase().includes(texto) ||
+          carpeta.telefono.toLowerCase().includes(texto) ||
+          carpeta.anio.toLowerCase().includes(texto) ||
+          carpeta.visitas.some((v) =>
+            String(v.tipo_servicio || '').toLowerCase().includes(texto)
+          )
+        );
+      });
   }, [citas, busquedaExpediente]);
 
   const resumenPeriodos = useMemo(() => {
@@ -1525,7 +1644,7 @@ export default function App() {
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Modelo del vehículo <span className="text-red-600">*</span>
+                        Modelo y año del vehículo <span className="text-red-600">*</span>
                       </label>
                       <input
                         type="text"
@@ -1610,20 +1729,33 @@ export default function App() {
                     </div>
 
                     <div className="sm:col-span-2">
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Horario deseado (07:00 a 17:00 hrs) <span className="text-red-600">*</span>
-                      </label>
-                      <select
-                        value={fechaHora}
-                        onChange={(e) => setFechaHora(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                      >
-                        {HORARIOS_SERVICIO.map((h) => (
-                          <option key={h} value={h}>
-                            {h} hrs
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Horario disponible (07:00 a 17:00 hrs) <span className="text-red-600">*</span>
+                        </label>
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          {horariosDisponibles.length} libres · {horariosOcupadosFecha.size} apartados
+                        </span>
+                      </div>
+
+                      {horariosDisponibles.length === 0 ? (
+                        <div className="px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs font-semibold text-amber-800">
+                          Ya no quedan horarios disponibles para el {fechaDia}. Elige otra fecha.
+                        </div>
+                      ) : (
+                        <select
+                          required
+                          value={fechaHora}
+                          onChange={(e) => setFechaHora(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                        >
+                          {horariosDisponibles.map((h) => (
+                            <option key={h} value={h}>
+                              {h} hrs
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
 
                     <div className="sm:col-span-2">
@@ -1654,7 +1786,7 @@ export default function App() {
 
                   <button
                     type="submit"
-                    disabled={guardandoCita}
+                    disabled={guardandoCita || horariosDisponibles.length === 0}
                     className="w-full bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold py-2.5 rounded-lg text-sm transition"
                   >
                     {guardandoCita ? 'Guardando...' : 'Generar Cita y Código QR'}
@@ -2213,14 +2345,14 @@ export default function App() {
           )}
 
           {seccionActiva === 'expedientes' && (
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-4">
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-extrabold text-slate-900">
-                    Expediente de Clientes
+                    Carpetas de Expediente por VIN ({carpetasExpedientes.length})
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Busca por nombre, teléfono, placa, VIN o modelo del vehículo.
+                    Haz clic en una carpeta para ver el historial de servicios (seguimiento recomendado: 6 meses o 10,000 km).
                   </p>
                 </div>
                 <div className="relative w-full sm:w-80">
@@ -2229,73 +2361,183 @@ export default function App() {
                     type="text"
                     value={busquedaExpediente}
                     onChange={(e) => setBusquedaExpediente(e.target.value)}
-                    placeholder="Buscar placa, cliente, VIN o teléfono..."
+                    placeholder="Buscar VIN, placa, cliente, modelo..."
                     className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-red-500"
                   />
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-slate-500">
-                      <th className="py-2.5 px-3">Cliente</th>
-                      <th className="py-2.5 px-3">Vehículo / Placa / VIN</th>
-                      <th className="py-2.5 px-3">Servicio / Fecha</th>
-                      <th className="py-2.5 px-3">Asesor</th>
-                      <th className="py-2.5 px-3">Estado</th>
-                      <th className="py-2.5 px-3">Acción</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {expedientesFiltrados.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="py-6 text-center text-slate-400">
-                          No se encontraron expedientes con "{busquedaExpediente}".
-                        </td>
-                      </tr>
-                    ) : (
-                      expedientesFiltrados.map((cita) => (
-                        <tr key={cita.id} className="border-b border-slate-100">
-                          <td className="py-2.5 px-3">
-                            <div className="font-bold text-slate-900">{cita.cliente_nombre}</div>
-                            <div className="text-slate-500">{cita.telefono}</div>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="font-semibold text-slate-800">
-                              {cita.modelo} {cita.placa ? `(${cita.placa})` : ''}
-                            </div>
-                            <div className="text-slate-500">VIN: {cita.vin || 'N/A'}</div>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="font-semibold text-slate-700">{cita.tipo_servicio}</div>
-                            <div className="text-slate-500">
-                              {cita.fecha_cita
-                                ? new Date(cita.fecha_cita).toLocaleDateString('es-MX', {
-                                    dateStyle: 'medium',
-                                  })
-                                : ''}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3">{cita.agente_citas || 'Sin asignar'}</td>
-                          <td className="py-2.5 px-3 font-semibold">{cita.estado || 'Pendiente'}</td>
-                          <td className="py-2.5 px-3">
-                            {permisos.modulosPermitidos.includes('inbox') && (
-                              <button
-                                type="button"
-                                onClick={() => abrirChatDesdeCita(cita)}
-                                className="px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded-md font-semibold hover:bg-emerald-100"
-                              >
-                                WhatsApp
-                              </button>
+              {carpetasExpedientes.length === 0 ? (
+                <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-xs text-slate-400">
+                  No se encontraron carpetas de expediente con "{busquedaExpediente}".
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {carpetasExpedientes.map((carpeta) => {
+                    const abierta = carpetaAbiertaKey === carpeta.key;
+                    const prox = carpeta.proximoServicio;
+
+                    return (
+                      <div
+                        key={carpeta.key}
+                        className={`bg-white rounded-2xl border transition overflow-hidden ${
+                          abierta
+                            ? 'border-red-500 shadow-md md:col-span-2 xl:col-span-3'
+                            : 'border-slate-200 hover:border-red-300 shadow-sm'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setCarpetaAbiertaKey(abierta ? '' : carpeta.key)}
+                          className="w-full text-left p-4 flex items-start gap-3 hover:bg-slate-50/70 transition"
+                        >
+                          <div
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                              abierta
+                                ? 'bg-red-600 text-white'
+                                : 'bg-amber-50 text-amber-600 border border-amber-200'
+                            }`}
+                          >
+                            {abierta ? (
+                              <FolderOpen className="w-5 h-5" />
+                            ) : (
+                              <Folder className="w-5 h-5" />
                             )}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                          </div>
+
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="font-extrabold text-sm text-slate-900 truncate">
+                                  {carpeta.modelo}
+                                </div>
+                                <div className="text-[11px] font-mono font-bold text-slate-600 truncate">
+                                  VIN: {carpeta.vin}
+                                </div>
+                              </div>
+                              <span className="shrink-0 bg-slate-900 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-full">
+                                {carpeta.visitas.length}{' '}
+                                {carpeta.visitas.length === 1 ? 'visita' : 'visitas'}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-slate-600 mt-2.5 pt-2.5 border-t border-slate-100">
+                              <div className="truncate">
+                                <span className="text-slate-400">Cliente:</span>{' '}
+                                <strong className="text-slate-800">{carpeta.cliente}</strong>
+                              </div>
+                              <div className="truncate">
+                                <span className="text-slate-400">Año:</span>{' '}
+                                <strong className="text-slate-800">{carpeta.anio}</strong>
+                              </div>
+                              <div className="truncate">
+                                <span className="text-slate-400">Placa:</span>{' '}
+                                <strong className="text-slate-800">{carpeta.placa}</strong>
+                              </div>
+                              <div className="truncate">
+                                <span className="text-slate-400">Último:</span>{' '}
+                                <strong className="text-red-600">{carpeta.ultimoServicio}</strong>
+                              </div>
+                            </div>
+
+                            {prox && (
+                              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                    prox.vencido
+                                      ? 'bg-red-50 border-red-200 text-red-700'
+                                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                  }`}
+                                >
+                                  <Clock className="w-3 h-3" />
+                                  {prox.vencido
+                                    ? `Seguimiento vencido (${prox.fechaTexto} o 10,000 km)`
+                                    : `Próx. servicio: ${prox.fechaTexto} o 10,000 km`}
+                                </span>
+                                <span className="text-[10px] font-bold text-slate-400">
+                                  {abierta ? 'Ocultar historial' : 'Abrir carpeta'}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </button>
+
+                        {abierta && (
+                          <div className="border-t border-slate-200 bg-slate-50 p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-xs font-extrabold text-slate-800">
+                                Historial de servicios de la unidad ({carpeta.visitas.length})
+                              </div>
+                              {permisos.modulosPermitidos.includes('inbox') &&
+                                carpeta.telefono && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      abrirChatDesdeCita({ telefono: carpeta.telefono })
+                                    }
+                                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold"
+                                  >
+                                    Contactar por WhatsApp
+                                  </button>
+                                )}
+                            </div>
+
+                            <div className="overflow-x-auto bg-white rounded-xl border border-slate-200">
+                              <table className="w-full text-left border-collapse text-xs">
+                                <thead>
+                                  <tr className="border-b border-slate-200 text-slate-500">
+                                    <th className="py-2 px-3">Fecha</th>
+                                    <th className="py-2 px-3">Servicio</th>
+                                    <th className="py-2 px-3">Cliente / Tel.</th>
+                                    <th className="py-2 px-3">Asesor</th>
+                                    <th className="py-2 px-3">Estado</th>
+                                    <th className="py-2 px-3">Valet / Notas</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {carpeta.visitas.map((v) => (
+                                    <tr key={v.id} className="border-b border-slate-100">
+                                      <td className="py-2 px-3 whitespace-nowrap font-semibold text-slate-700">
+                                        {v.fecha_cita
+                                          ? new Date(v.fecha_cita).toLocaleString('es-MX', {
+                                              dateStyle: 'medium',
+                                              timeStyle: 'short',
+                                            })
+                                          : 'N/A'}
+                                      </td>
+                                      <td className="py-2 px-3 font-bold text-red-600">
+                                        {v.tipo_servicio || 'N/A'}
+                                      </td>
+                                      <td className="py-2 px-3">
+                                        <div className="font-semibold text-slate-900">
+                                          {v.cliente_nombre}
+                                        </div>
+                                        <div className="text-[11px] text-slate-500">
+                                          {v.telefono}
+                                        </div>
+                                      </td>
+                                      <td className="py-2 px-3">
+                                        {v.agente_citas || 'Sin asignar'}
+                                      </td>
+                                      <td className="py-2 px-3 font-semibold">
+                                        {v.estado || 'Pendiente'}
+                                      </td>
+                                      <td className="py-2 px-3 text-slate-600">
+                                        {v.requiere_valet ? 'Valet: Sí · ' : ''}
+                                        {v.notas || '—'}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
