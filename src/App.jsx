@@ -20,7 +20,6 @@ import {
   FileText,
   Shield,
   Download,
-  Bot,
   Send,
   Plus,
   Search,
@@ -31,6 +30,7 @@ import {
   CheckCircle2,
   AlertCircle,
   Trash2,
+  Clock,
 } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
@@ -94,7 +94,7 @@ const MENU_LATERAL = [
     icon: QrCode,
     badgeTexto: 'Express',
   },
-  { id: 'inbox', label: 'Inbox Omnicanal', icon: MessageSquare },
+  { id: 'inbox', label: 'Inbox Omnicanal', icon: MessageSquare, badgeTipo: 'inbox' },
   { id: 'expedientes', label: 'Expediente Clientes', icon: Users },
   { id: 'agentes', label: 'Agentes de Citas', icon: UserCheck },
   { id: 'webhooks', label: 'n8n & Webhooks', icon: Workflow },
@@ -147,18 +147,38 @@ function obtenerPermisosPorPerfil(perfil) {
   };
 }
 
-function generarRespuestaHansei(mensajeUsuario) {
-  const texto = String(mensajeUsuario || '').toLowerCase();
-  if (texto.includes('ubicacion') || texto.includes('donde') || texto.includes('taller')) {
-    return 'Soy Hansei de CRM TOYOTA CUAUTITLÁN. Estamos en Autopista México-Querétaro Km 37.5. Presenta tu código QR al llegar a recepción.';
+function normalizarTelefonoMX(tel) {
+  const digitos = String(tel || '').replace(/\D/g, '');
+  if (digitos.length === 10) return `52${digitos}`;
+  if (digitos.length === 13 && digitos.startsWith('521')) {
+    return `52${digitos.slice(3)}`;
   }
-  if (texto.includes('valet')) {
-    return 'Soy Hansei de CRM TOYOTA CUAUTITLÁN. El servicio de Valet es sin costo y se indica al agendar tu cita.';
+  return digitos;
+}
+
+function calcularVentana24h(mensajes) {
+  const ultimoEntrante = [...(mensajes || [])]
+    .reverse()
+    .find((m) => m.direccion === 'entrante');
+
+  if (!ultimoEntrante?.created_at) {
+    return { abierta: false, texto: 'Sin respuesta previa · Requiere plantilla' };
   }
-  if (texto.includes('qr') || texto.includes('cita') || texto.includes('hora')) {
-    return 'Soy Hansei de CRM TOYOTA CUAUTITLÁN. Tu cita queda registrada con tu código QR para agilizar tu recepción.';
+
+  const msTranscurridos = Date.now() - new Date(ultimoEntrante.created_at).getTime();
+  const ms24h = 24 * 60 * 60 * 1000;
+  const msRestantes = ms24h - msTranscurridos;
+
+  if (msRestantes <= 0) {
+    return { abierta: false, texto: 'Ventana 24h cerrada · Requiere plantilla' };
   }
-  return 'Soy Hansei de CRM TOYOTA CUAUTITLÁN. Un asesor revisará tu mensaje para darte seguimiento.';
+
+  const horas = Math.floor(msRestantes / (60 * 60 * 1000));
+  const minutos = Math.floor((msRestantes % (60 * 60 * 1000)) / (60 * 1000));
+  return {
+    abierta: true,
+    texto: `Chat libre abierto (${horas}h ${minutos}m restantes)`,
+  };
 }
 
 function estaEnPeriodo(fechaIso, periodo) {
@@ -282,14 +302,21 @@ export default function App() {
   const [walkInServicio, setWalkInServicio] = useState('Mantenimiento');
   const [guardandoWalkIn, setGuardandoWalkIn] = useState(false);
 
+  // Estados del Inbox Omnicanal (WhatsApp Gupshup + Supabase)
   const [mensajesInbox, setMensajesInbox] = useState([]);
+  const [chatActivo, setChatActivo] = useState('');
   const [telefonoDestino, setTelefonoDestino] = useState('');
+  const [busquedaInbox, setBusquedaInbox] = useState('');
   const [mensajeNuevo, setMensajeNuevo] = useState('');
+  const [modoEnvio, setModoEnvio] = useState('template'); // 'text' | 'template'
+  const [paramsPlantilla, setParamsPlantilla] = useState('');
+  const [enviandoMensaje, setEnviandoMensaje] = useState(false);
 
   const [bitacora, setBitacora] = useState([]);
 
   const qrCanvasRef = useRef(null);
   const scannerInstanceRef = useRef(null);
+  const finMensajesRef = useRef(null);
 
   const permisos = useMemo(
     () => obtenerPermisosPorPerfil(perfilActivo),
@@ -420,11 +447,23 @@ export default function App() {
     }
   };
 
+  const cargarMensajesInbox = async () => {
+    const { data, error } = await supabase
+      .from('mensajes_whatsapp')
+      .select('*')
+      .order('created_at', { ascending: true });
+
+    if (!error && data) {
+      setMensajesInbox(data);
+    }
+  };
+
   useEffect(() => {
     if (!sesionValidada) return;
     cargarCitas();
+    cargarMensajesInbox();
 
-    const canal = supabase
+    const canalCitas = supabase
       .channel('canal-citas-crm-tc')
       .on(
         'postgres_changes',
@@ -435,8 +474,20 @@ export default function App() {
       )
       .subscribe();
 
+    const canalInbox = supabase
+      .channel('canal-whatsapp-inbox-tc')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'mensajes_whatsapp' },
+        () => {
+          cargarMensajesInbox();
+        }
+      )
+      .subscribe();
+
     return () => {
-      supabase.removeChannel(canal);
+      supabase.removeChannel(canalCitas);
+      supabase.removeChannel(canalInbox);
     };
   }, [sesionValidada]);
 
@@ -777,35 +828,157 @@ export default function App() {
     window.print();
   };
 
-  const enviarMensajeWhatsApp = (e) => {
-    e.preventDefault();
-    const limpio = mensajeNuevo.trim();
-    if (!limpio) return;
+  // Agrupación de conversaciones del Inbox cruzadas con Citas
+  const conversaciones = useMemo(() => {
+    const mapa = new Map();
 
-    const hora = new Date().toLocaleTimeString('es-MX', {
-      hour: '2-digit',
-      minute: '2-digit',
+    mensajesInbox.forEach((m) => {
+      const tel = normalizarTelefonoMX(m.telefono);
+      if (!tel) return;
+
+      if (!mapa.has(tel)) {
+        const ultimos10 = tel.slice(-10);
+        const citaCliente = citas.find(
+          (c) => String(c.telefono || '').replace(/\D/g, '').slice(-10) === ultimos10
+        );
+        mapa.set(tel, {
+          telefono: tel,
+          nombre: citaCliente?.cliente_nombre || m.nombre_contacto || `+${tel}`,
+          vehiculo: citaCliente
+            ? `${citaCliente.modelo}${citaCliente.placa ? ` (${citaCliente.placa})` : ''}`
+            : '',
+          ultimoMensaje: m.texto,
+          ultimaFecha: m.created_at,
+          ultimoEsCliente: m.direccion === 'entrante',
+          mensajes: [],
+        });
+      }
+
+      const conv = mapa.get(tel);
+      if (conv.nombre.startsWith('+') && m.nombre_contacto) {
+        conv.nombre = m.nombre_contacto;
+      }
+      conv.mensajes.push(m);
+      conv.ultimoMensaje = m.texto;
+      conv.ultimaFecha = m.created_at;
+      conv.ultimoEsCliente = m.direccion === 'entrante';
     });
 
-    const msgAgente = {
-      id: `m-${Date.now()}`,
-      destino: telefonoDestino.trim() || WHATSAPP_META_NUMERO,
-      emisor: 'agente',
-      texto: limpio,
-      hora,
-    };
+    return Array.from(mapa.values()).sort(
+      (a, b) => new Date(b.ultimaFecha) - new Date(a.ultimaFecha)
+    );
+  }, [mensajesInbox, citas]);
 
-    const msgHansei = {
-      id: `h-${Date.now() + 1}`,
-      destino: telefonoDestino.trim() || WHATSAPP_META_NUMERO,
-      emisor: 'hansei',
-      texto: generarRespuestaHansei(limpio),
-      hora,
-    };
+  const conversacionesFiltradas = useMemo(() => {
+    const q = busquedaInbox.trim().toLowerCase();
+    if (!q) return conversaciones;
+    return conversaciones.filter(
+      (c) =>
+        c.nombre.toLowerCase().includes(q) ||
+        c.telefono.includes(q) ||
+        c.vehiculo.toLowerCase().includes(q) ||
+        c.ultimoMensaje.toLowerCase().includes(q)
+    );
+  }, [conversaciones, busquedaInbox]);
 
-    setMensajesInbox((prev) => [...prev, msgAgente, msgHansei]);
-    setMensajeNuevo('');
-    registrarBitacora('Envió mensaje por WhatsApp Business Meta API');
+  const conversacionActiva = useMemo(
+    () => conversaciones.find((c) => c.telefono === chatActivo) || null,
+    [conversaciones, chatActivo]
+  );
+
+  const mensajesChatActual = conversacionActiva ? conversacionActiva.mensajes : [];
+
+  const estadoVentana24h = useMemo(
+    () => calcularVentana24h(mensajesChatActual),
+    [mensajesChatActual]
+  );
+
+  // Cambia automáticamente a chat libre si la ventana 24h está abierta, o a plantilla si está cerrada
+  useEffect(() => {
+    if (!chatActivo) return;
+    setModoEnvio(estadoVentana24h.abierta ? 'text' : 'template');
+  }, [chatActivo, estadoVentana24h.abierta]);
+
+  // Auto-scroll al último mensaje cuando llega o se envía uno nuevo
+  useEffect(() => {
+    if (seccionActiva === 'inbox') {
+      finMensajesRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [mensajesChatActual.length, chatActivo, seccionActiva]);
+
+  const abrirChatDesdeCita = (cita) => {
+    if (!permisos.modulosPermitidos.includes('inbox')) {
+      setErrorMsg('Tu perfil no tiene acceso al Inbox Omnicanal.');
+      return;
+    }
+    const tel = normalizarTelefonoMX(cita.telefono);
+    if (!tel) {
+      setErrorMsg('Esta cita no tiene un teléfono válido.');
+      return;
+    }
+    setChatActivo(tel);
+    setTelefonoDestino(tel);
+    setSeccionActiva('inbox');
+  };
+
+  const enviarMensajeWhatsApp = async (e) => {
+    e.preventDefault();
+    const destinoFinal = normalizarTelefonoMX(chatActivo || telefonoDestino);
+    if (!destinoFinal) {
+      setErrorMsg('Selecciona una conversación o escribe un número de teléfono destino.');
+      return;
+    }
+
+    if (modoEnvio === 'text' && !mensajeNuevo.trim()) {
+      setErrorMsg('Escribe un mensaje para enviar al cliente.');
+      return;
+    }
+
+    const listaParams = paramsPlantilla
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const ultimos10 = destinoFinal.slice(-10);
+    const citaRelacionada = citas.find(
+      (c) => String(c.telefono || '').replace(/\D/g, '').slice(-10) === ultimos10
+    );
+    const nombreDetectado =
+      conversacionActiva?.nombre && !conversacionActiva.nombre.startsWith('+')
+        ? conversacionActiva.nombre
+        : citaRelacionada?.cliente_nombre || null;
+
+    setEnviandoMensaje(true);
+    setErrorMsg('');
+
+    try {
+      const { data, error } = await supabase.functions.invoke('enviar-whatsapp', {
+        body: {
+          destination: destinoFinal,
+          nombreContacto: nombreDetectado,
+          tipo: modoEnvio,
+          texto: mensajeNuevo.trim(),
+          params: modoEnvio === 'template' ? listaParams : [],
+          emisorTipo: 'agente',
+        },
+      });
+
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+
+      setChatActivo(destinoFinal);
+      setMensajeNuevo('');
+      setParamsPlantilla('');
+      registrarBitacora(
+        `Envió ${modoEnvio === 'template' ? 'plantilla' : 'mensaje'} WhatsApp a +${destinoFinal}`
+      );
+      mostrarAviso('Mensaje enviado correctamente por Gupshup.');
+      await cargarMensajesInbox();
+    } catch (err) {
+      setErrorMsg(err?.message || 'No se pudo enviar el mensaje por Gupshup.');
+    } finally {
+      setEnviandoMensaje(false);
+    }
   };
 
   const citasPeriodo = useMemo(
@@ -1029,6 +1202,11 @@ export default function App() {
                     {item.badgeTipo === 'citas' && (
                       <span className="bg-amber-400 text-slate-950 text-[10px] font-extrabold px-1.5 py-0.5 rounded-full">
                         {citas.length}
+                      </span>
+                    )}
+                    {item.badgeTipo === 'inbox' && conversaciones.length > 0 && (
+                      <span className="bg-emerald-400 text-slate-950 text-[10px] font-extrabold px-1.5 py-0.5 rounded-full">
+                        {conversaciones.length}
                       </span>
                     )}
                     {item.badgeTexto && (
@@ -1561,7 +1739,7 @@ export default function App() {
                                 <span className="font-semibold">{cita.estado || 'Pendiente'}</span>
                               )}
                             </td>
-                            <td className="py-2.5 px-3 flex items-center gap-2">
+                            <td className="py-2.5 px-3 flex items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => setCitaActualQR(cita)}
@@ -1569,6 +1747,16 @@ export default function App() {
                               >
                                 Ver QR
                               </button>
+                              {permisos.modulosPermitidos.includes('inbox') && (
+                                <button
+                                  type="button"
+                                  onClick={() => abrirChatDesdeCita(cita)}
+                                  className="px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded-md font-semibold hover:bg-emerald-100"
+                                  title="Abrir chat en Inbox Omnicanal"
+                                >
+                                  WhatsApp
+                                </button>
+                              )}
                               {permisos.puedeBorrarCita && (
                                 <button
                                   type="button"
@@ -1711,64 +1899,275 @@ export default function App() {
           )}
 
           {seccionActiva === 'inbox' && (
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-                  <Bot className="w-4 h-4 text-red-600" />
-                  <span>Inbox Omnicanal · WhatsApp Business Meta API</span>
-                </div>
-                <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
-                  Número oficial: {WHATSAPP_META_NUMERO}
-                </span>
-              </div>
-
-              <div className="space-y-2 max-h-80 overflow-y-auto p-3 bg-slate-50 rounded-xl border border-slate-200">
-                {mensajesInbox.length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    Escribe un mensaje para probar la respuesta automática de Hansei.
-                  </p>
-                ) : (
-                  mensajesInbox.map((m) => (
-                    <div
-                      key={m.id}
-                      className={`p-2.5 rounded-xl text-xs max-w-lg ${
-                        m.emisor === 'agente'
-                          ? 'bg-red-600 text-white ml-auto'
-                          : 'bg-white border border-slate-200 text-slate-800'
-                      }`}
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden grid grid-cols-1 lg:grid-cols-3 min-h-[580px]">
+              {/* Columna izquierda: Lista de conversaciones */}
+              <div className="border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col">
+                <div className="p-4 border-b border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                      <MessageSquare className="w-4 h-4 text-red-600" />
+                      Conversaciones ({conversaciones.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={cargarMensajesInbox}
+                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50"
+                      title="Recargar conversaciones"
                     >
-                      <div className="font-bold mb-0.5">
-                        {m.emisor === 'agente' ? `Agente (${m.destino})` : 'Hansei'} · {m.hora}
-                      </div>
-                      <div>{m.texto}</div>
-                    </div>
-                  ))
-                )}
+                      <RefreshCw className="w-3.5 h-3.5 text-slate-600" />
+                    </button>
+                  </div>
+
+                  {/* Buscar conversación */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={busquedaInbox}
+                      onChange={(e) => setBusquedaInbox(e.target.value)}
+                      placeholder="Filtrar por nombre, teléfono o auto..."
+                      className="w-full pl-8 pr-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
+                    />
+                  </div>
+
+                  {/* Iniciar chat nuevo */}
+                  <div className="flex gap-1.5">
+                    <input
+                      type="tel"
+                      value={telefonoDestino}
+                      onChange={(e) => setTelefonoDestino(e.target.value)}
+                      placeholder="Nuevo número (10 dígitos)..."
+                      className="flex-1 px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const limpio = normalizarTelefonoMX(telefonoDestino);
+                        if (!limpio) {
+                          setErrorMsg('Escribe un número válido para abrir el chat.');
+                          return;
+                        }
+                        setChatActivo(limpio);
+                      }}
+                      className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold"
+                    >
+                      Abrir
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-100 max-h-[450px]">
+                  {conversacionesFiltradas.length === 0 ? (
+                    <p className="p-4 text-xs text-slate-500">
+                      Aún no hay chats. Cuando un cliente escriba a {WHATSAPP_META_NUMERO} o envíes una plantilla, aparecerá aquí en tiempo real.
+                    </p>
+                  ) : (
+                    conversacionesFiltradas.map((conv) => {
+                      const seleccionado = chatActivo === conv.telefono;
+                      return (
+                        <button
+                          key={conv.telefono}
+                          type="button"
+                          onClick={() => {
+                            setChatActivo(conv.telefono);
+                            setTelefonoDestino(conv.telefono);
+                          }}
+                          className={`w-full text-left p-3.5 transition ${
+                            seleccionado
+                              ? 'bg-red-50 border-l-4 border-red-600'
+                              : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-xs text-slate-900 truncate flex items-center gap-1.5">
+                              {conv.ultimoEsCliente && (
+                                <span
+                                  className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                                  title="Último mensaje del cliente"
+                                />
+                              )}
+                              {conv.nombre}
+                            </span>
+                            <span className="text-[10px] text-slate-400 shrink-0">
+                              {new Date(conv.ultimaFecha).toLocaleTimeString('es-MX', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                          {conv.vehiculo && (
+                            <div className="text-[11px] font-semibold text-red-600 truncate mt-0.5">
+                              {conv.vehiculo}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {conv.ultimoMensaje}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
               </div>
 
-              <form onSubmit={enviarMensajeWhatsApp} className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  value={telefonoDestino}
-                  onChange={(e) => setTelefonoDestino(e.target.value)}
-                  placeholder="Teléfono / Folio"
-                  className="px-3 py-2 border border-slate-300 rounded-lg text-xs w-44"
-                />
-                <input
-                  type="text"
-                  value={mensajeNuevo}
-                  onChange={(e) => setMensajeNuevo(e.target.value)}
-                  placeholder="Escribe un mensaje..."
-                  className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-red-600 text-white rounded-lg text-xs font-bold"
+              {/* Columna derecha: Hilo de conversación + Envío */}
+              <div className="lg:col-span-2 flex flex-col">
+                <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+                  <div>
+                    <div className="text-sm font-extrabold text-slate-900">
+                      {chatActivo
+                        ? conversacionActiva?.nombre || `+${chatActivo}`
+                        : 'Selecciona o inicia una conversación'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2 mt-0.5">
+                      <span>
+                        {chatActivo
+                          ? `WhatsApp: +${chatActivo}`
+                          : `Línea oficial: ${WHATSAPP_META_NUMERO}`}
+                      </span>
+                      {conversacionActiva?.vehiculo && (
+                        <span className="text-red-600 font-semibold">
+                          · {conversacionActiva.vehiculo}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Semáforo de ventana 24h + Selector manual */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {chatActivo && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                          estadoVentana24h.abierta
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : 'bg-amber-50 border-amber-200 text-amber-800'
+                        }`}
+                      >
+                        <Clock className="w-3 h-3" />
+                        {estadoVentana24h.texto}
+                      </span>
+                    )}
+
+                    <div className="inline-flex rounded-lg bg-slate-200 p-0.5 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setModoEnvio('text')}
+                        className={`px-2.5 py-1 rounded-md transition ${
+                          modoEnvio === 'text'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        Chat libre
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setModoEnvio('template')}
+                        className={`px-2.5 py-1 rounded-md transition ${
+                          modoEnvio === 'template'
+                            ? 'bg-red-600 text-white shadow-sm'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        Plantilla
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Mensajes */}
+                <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#f8fafc] max-h-[410px]">
+                  {mensajesChatActual.length === 0 ? (
+                    <p className="text-xs text-slate-400 text-center py-12">
+                      {chatActivo
+                        ? 'Aún no hay mensajes con este número. Envía una Plantilla para iniciar el contacto.'
+                        : 'Elige una conversación de la izquierda o escribe un teléfono para comenzar.'}
+                    </p>
+                  ) : (
+                    mensajesChatActual.map((m) => {
+                      const esSaliente = m.direccion === 'saliente';
+                      const fecha = new Date(m.created_at).toLocaleString('es-MX', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+
+                      return (
+                        <div
+                          key={m.id}
+                          className={`p-3 rounded-2xl text-xs max-w-md shadow-sm ${
+                            esSaliente
+                              ? 'bg-red-600 text-white ml-auto rounded-br-sm'
+                              : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm'
+                          }`}
+                        >
+                          <div className="whitespace-pre-wrap break-words">{m.texto}</div>
+                          <div
+                            className={`text-[10px] mt-1 flex items-center justify-end gap-1.5 ${
+                              esSaliente ? 'text-red-100' : 'text-slate-400'
+                            }`}
+                          >
+                            <span>{fecha}</span>
+                            {esSaliente && (
+                              <span
+                                className={`capitalize font-semibold ${
+                                  m.estado_meta === 'fallido' ? 'text-amber-200 underline' : ''
+                                }`}
+                              >
+                                · {m.estado_meta}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                  <div ref={finMensajesRef} />
+                </div>
+
+                {/* Formulario de envío */}
+                <form
+                  onSubmit={enviarMensajeWhatsApp}
+                  className="p-3.5 border-t border-slate-200 bg-white space-y-2"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  Enviar
-                </button>
-              </form>
+                  {modoEnvio === 'template' && (
+                    <input
+                      type="text"
+                      value={paramsPlantilla}
+                      onChange={(e) => setParamsPlantilla(e.target.value)}
+                      placeholder="Variables de tu plantilla separadas por coma (ej. Carlos Mendoza, 23 Dic, 10:00 AM)"
+                      className="w-full px-3 py-2 border border-amber-300 bg-amber-50/50 rounded-lg text-xs"
+                    />
+                  )}
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={mensajeNuevo}
+                      onChange={(e) => setMensajeNuevo(e.target.value)}
+                      placeholder={
+                        modoEnvio === 'template'
+                          ? 'Texto descriptivo para el historial del Inbox (opcional)...'
+                          : 'Escribe una respuesta normal al cliente...'
+                      }
+                      className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={enviandoMensaje || !chatActivo}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {enviandoMensaje
+                        ? 'Enviando...'
+                        : modoEnvio === 'template'
+                        ? 'Enviar Plantilla'
+                        : 'Enviar'}
+                    </button>
+                  </div>
+                </form>
+              </div>
             </div>
           )}
 
