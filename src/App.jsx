@@ -59,12 +59,14 @@ const PERFILES_DISPONIBLES = [
   'ADMINISTRATIVO',
 ];
 
-const AGENTES_CITAS = [
-  'Ana Laura Torres',
-  'Luis Ángel Morales',
-  'Karla Patricia Ortiz',
-  'Guillermo "Memo" Ruiz',
+const AGENTES_CITAS_INFO = [
+  { nombre: 'Adriana Lopez', rol: 'Coordinadora de Citas' },
+  { nombre: 'Mariana Mata', rol: 'Asesor de Citas' },
+  { nombre: 'Angel Ramos', rol: 'Asesor de Citas' },
+  { nombre: 'Andrea Duran', rol: 'Asesor de Citas' },
 ];
+
+const AGENTES_CITAS = AGENTES_CITAS_INFO.map((a) => a.nombre);
 
 const HORARIOS_SERVICIO = (() => {
   const lista = [];
@@ -182,22 +184,25 @@ function calcularVentana24h(mensajes) {
 }
 
 function estaEnPeriodo(fechaIso, periodo) {
-  if (!fechaIso) return true;
+  if (!fechaIso) return false;
   const fecha = new Date(fechaIso);
-  if (Number.isNaN(fecha.getTime())) return true;
+  if (Number.isNaN(fecha.getTime())) return false;
   const ahora = new Date();
 
+  const inicioDia = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
+  const finDia = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate(), 23, 59, 59, 999);
+
   if (periodo === 'diario') {
-    return (
-      fecha.getFullYear() === ahora.getFullYear() &&
-      fecha.getMonth() === ahora.getMonth() &&
-      fecha.getDate() === ahora.getDate()
-    );
+    return fecha >= inicioDia && fecha <= finDia;
   }
   if (periodo === 'semanal') {
-    const hace7Dias = new Date(ahora);
-    hace7Dias.setDate(ahora.getDate() - 7);
-    return fecha >= hace7Dias;
+    const diaSemana = (ahora.getDay() + 6) % 7;
+    const inicioSemana = new Date(inicioDia);
+    inicioSemana.setDate(inicioDia.getDate() - diaSemana);
+    const finSemana = new Date(inicioSemana);
+    finSemana.setDate(inicioSemana.getDate() + 6);
+    finSemana.setHours(23, 59, 59, 999);
+    return fecha >= inicioSemana && fecha <= finSemana;
   }
   if (periodo === 'mensual') {
     return (
@@ -270,7 +275,7 @@ export default function App() {
   const [cargando, setCargando] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [avisoOk, setAvisoOk] = useState('');
-  const [busquedaGlobal, setBusquedaGlobal] = useState('');
+  const [busquedaExpediente, setBusquedaExpediente] = useState('');
   const [filtroEstado, setFiltroEstado] = useState('Todos');
 
   const [clienteNombre, setClienteNombre] = useState('');
@@ -302,13 +307,12 @@ export default function App() {
   const [walkInServicio, setWalkInServicio] = useState('Mantenimiento');
   const [guardandoWalkIn, setGuardandoWalkIn] = useState(false);
 
-  // Estados del Inbox Omnicanal (WhatsApp Gupshup + Supabase)
   const [mensajesInbox, setMensajesInbox] = useState([]);
   const [chatActivo, setChatActivo] = useState('');
   const [telefonoDestino, setTelefonoDestino] = useState('');
   const [busquedaInbox, setBusquedaInbox] = useState('');
   const [mensajeNuevo, setMensajeNuevo] = useState('');
-  const [modoEnvio, setModoEnvio] = useState('template'); // 'text' | 'template'
+  const [modoEnvio, setModoEnvio] = useState('template');
   const [paramsPlantilla, setParamsPlantilla] = useState('');
   const [enviandoMensaje, setEnviandoMensaje] = useState(false);
 
@@ -828,7 +832,6 @@ export default function App() {
     window.print();
   };
 
-  // Agrupación de conversaciones del Inbox cruzadas con Citas
   const conversaciones = useMemo(() => {
     const mapa = new Map();
 
@@ -893,13 +896,11 @@ export default function App() {
     [mensajesChatActual]
   );
 
-  // Cambia automáticamente a chat libre si la ventana 24h está abierta, o a plantilla si está cerrada
   useEffect(() => {
     if (!chatActivo) return;
     setModoEnvio(estadoVentana24h.abierta ? 'text' : 'template');
   }, [chatActivo, estadoVentana24h.abierta]);
 
-  // Auto-scroll al último mensaje cuando llega o se envía uno nuevo
   useEffect(() => {
     if (seccionActiva === 'inbox') {
       finMensajesRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -988,31 +989,53 @@ export default function App() {
 
   const citasFiltradas = useMemo(() => {
     return citas.filter((c) => {
-      const coincideEstado =
-        filtroEstado === 'Todos' || (c.estado || 'Pendiente') === filtroEstado;
-      const texto = busquedaGlobal.trim().toLowerCase();
-      const coincideTexto =
-        !texto ||
+      return filtroEstado === 'Todos' || (c.estado || 'Pendiente') === filtroEstado;
+    });
+  }, [citas, filtroEstado]);
+
+  const expedientesFiltrados = useMemo(() => {
+    const texto = busquedaExpediente.trim().toLowerCase();
+    return citas.filter((c) => {
+      if (!texto) return true;
+      return (
         String(c.cliente_nombre || '').toLowerCase().includes(texto) ||
         String(c.id || '').toLowerCase().includes(texto) ||
         String(c.modelo || '').toLowerCase().includes(texto) ||
         String(c.placa || '').toLowerCase().includes(texto) ||
         String(c.vin || '').toLowerCase().includes(texto) ||
-        String(c.telefono || '').toLowerCase().includes(texto);
-      return coincideEstado && coincideTexto;
+        String(c.telefono || '').toLowerCase().includes(texto)
+      );
     });
-  }, [citas, busquedaGlobal, filtroEstado]);
+  }, [citas, busquedaExpediente]);
+
+  const resumenPeriodos = useMemo(() => {
+    const calcular = (periodo) => {
+      const lista = citas.filter((c) => estaEnPeriodo(c.fecha_cita || c.created_at, periodo));
+      const total = lista.length;
+      const recepcion = lista.filter(
+        (c) => c.estado === 'Recepción' || c.estado === 'En recepción' || c.estado === 'Asistió'
+      ).length;
+      const pendientes = lista.filter((c) => (c.estado || 'Pendiente') === 'Pendiente').length;
+      const llegaronTarde = lista.filter((c) => c.estado === 'Llegó tarde').length;
+      const noShow = lista.filter((c) => c.estado === 'No show' || c.estado === 'No asistió').length;
+      const sinCita = lista.filter((c) => c.estado === 'Sin cita').length;
+      const tasaAsistencia = total > 0 ? Math.round((recepcion / total) * 100) : 0;
+      const tasaNoShow = total > 0 ? Math.round((noShow / total) * 100) : 0;
+
+      return { total, recepcion, pendientes, llegaronTarde, noShow, sinCita, tasaAsistencia, tasaNoShow };
+    };
+
+    return {
+      diario: calcular('diario'),
+      semanal: calcular('semanal'),
+      mensual: calcular('mensual'),
+      anual: calcular('anual'),
+    };
+  }, [citas]);
 
   const metricas = useMemo(() => {
     const base = citasPeriodo;
-    const total = base.length;
-    const recepcion = base.filter(
-      (c) => c.estado === 'Recepción' || c.estado === 'En recepción' || c.estado === 'Asistió'
-    ).length;
-    const llegaronTarde = base.filter((c) => c.estado === 'Llegó tarde').length;
-    const noShow = base.filter(
-      (c) => c.estado === 'No show' || c.estado === 'No asistió'
-    ).length;
+    const stats = resumenPeriodos[periodoReporte] || resumenPeriodos.diario;
 
     const conteoModelos = {};
     base.forEach((c) => {
@@ -1025,7 +1048,7 @@ export default function App() {
       .sort((a, b) => b.cantidad - a.cantidad)
       .slice(0, 6);
 
-    const rendimientoAgentes = AGENTES_CITAS.map((nombre) => {
+    const rendimientoAgentes = AGENTES_CITAS_INFO.map(({ nombre, rol }) => {
       const asignadas = base.filter((c) => c.agente_citas === nombre);
       const asistieronAgente = asignadas.filter(
         (c) => c.estado === 'Recepción' || c.estado === 'En recepción' || c.estado === 'Asistió'
@@ -1041,7 +1064,9 @@ export default function App() {
 
       return {
         nombre,
+        rol,
         total: asignadas.length,
+        recepcion: asistieronAgente,
         tasa,
         tarde: tardeAgente,
         noShow: noShowAgente,
@@ -1049,14 +1074,11 @@ export default function App() {
     });
 
     return {
-      total,
-      recepcion,
-      llegaronTarde,
-      noShow,
+      ...stats,
       graficaModelos,
       rendimientoAgentes,
     };
-  }, [citasPeriodo]);
+  }, [citasPeriodo, resumenPeriodos, periodoReporte]);
 
   if (verificandoSesion) {
     return (
@@ -1284,17 +1306,6 @@ export default function App() {
               </>
             )}
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={busquedaGlobal}
-                onChange={(e) => setBusquedaGlobal(e.target.value)}
-                placeholder="Buscar placa, cliente..."
-                className="pl-8 pr-3 py-1.5 border border-slate-300 rounded-xl text-xs w-44 md:w-56 focus:outline-none focus:ring-2 focus:ring-red-500"
-              />
-            </div>
-
             <div className="w-8 h-8 rounded-full bg-red-600 text-white font-bold text-xs flex items-center justify-center">
               TC
             </div>
@@ -1327,78 +1338,115 @@ export default function App() {
 
           {seccionActiva === 'dashboard' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-3.5 rounded-2xl border border-slate-200">
-                <div className="text-xs font-bold text-slate-700">
-                  Reporte gerencial · Corte:{' '}
-                  <span className="uppercase text-red-600">{periodoReporte}</span>
-                </div>
-                <div className="inline-flex rounded-xl bg-slate-100 p-1 gap-1">
-                  {[
-                    { id: 'diario', label: 'Diario' },
-                    { id: 'semanal', label: 'Semanal' },
-                    { id: 'mensual', label: 'Mensual' },
-                    { id: 'anual', label: 'Anual' },
-                  ].map((tab) => (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {[
+                  { id: 'diario', titulo: 'Hoy (Diario)' },
+                  { id: 'semanal', titulo: 'Esta Semana' },
+                  { id: 'mensual', titulo: 'Este Mes' },
+                  { id: 'anual', titulo: 'Este Año' },
+                ].map((item) => {
+                  const s = resumenPeriodos[item.id];
+                  const activo = periodoReporte === item.id;
+                  return (
                     <button
-                      key={tab.id}
+                      key={item.id}
                       type="button"
-                      onClick={() => setPeriodoReporte(tab.id)}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
-                        periodoReporte === tab.id
-                          ? 'bg-red-600 text-white'
-                          : 'text-slate-600 hover:bg-white'
+                      onClick={() => setPeriodoReporte(item.id)}
+                      className={`text-left p-4 rounded-2xl border transition ${
+                        activo
+                          ? 'bg-red-600 text-white border-red-600 shadow-sm'
+                          : 'bg-white text-slate-900 border-slate-200 hover:border-red-300'
                       }`}
                     >
-                      {tab.label}
+                      <div
+                        className={`text-[11px] font-bold uppercase ${
+                          activo ? 'text-red-100' : 'text-slate-500'
+                        }`}
+                      >
+                        {item.titulo}
+                      </div>
+                      <div className="text-2xl font-extrabold mt-1">{s.total} citas</div>
+                      <div
+                        className={`text-[11px] mt-1 font-semibold ${
+                          activo ? 'text-red-100' : 'text-emerald-600'
+                        }`}
+                      >
+                        Asistencia: {s.tasaAsistencia}% ({s.recepcion}) · No show: {s.noShow}
+                      </div>
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
                 <div className="bg-white p-4 rounded-2xl border border-slate-200">
-                  <p className="text-xs text-slate-500 font-semibold">Citas Generadas</p>
+                  <p className="text-[11px] text-slate-500 font-semibold">Citas Generadas</p>
                   <p className="text-2xl font-extrabold text-slate-900 mt-1">{metricas.total}</p>
                 </div>
                 <div className="bg-white p-4 rounded-2xl border border-slate-200">
-                  <p className="text-xs text-slate-500 font-semibold">Recepción</p>
-                  <p className="text-2xl font-extrabold text-emerald-600 mt-1">{metricas.recepcion}</p>
+                  <p className="text-[11px] text-slate-500 font-semibold">Recepción (% Show-up)</p>
+                  <p className="text-2xl font-extrabold text-emerald-600 mt-1">
+                    {metricas.recepcion}
+                    <span className="text-xs font-bold ml-1">({metricas.tasaAsistencia}%)</span>
+                  </p>
                 </div>
                 <div className="bg-white p-4 rounded-2xl border border-slate-200">
-                  <p className="text-xs text-slate-500 font-semibold">Llegaron tarde</p>
+                  <p className="text-[11px] text-slate-500 font-semibold">Pendientes</p>
+                  <p className="text-2xl font-extrabold text-slate-700 mt-1">{metricas.pendientes}</p>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-slate-200">
+                  <p className="text-[11px] text-slate-500 font-semibold">Sin cita (Walk-in)</p>
+                  <p className="text-2xl font-extrabold text-blue-600 mt-1">{metricas.sinCita}</p>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-slate-200">
+                  <p className="text-[11px] text-slate-500 font-semibold">Llegaron tarde</p>
                   <p className="text-2xl font-extrabold text-amber-600 mt-1">{metricas.llegaronTarde}</p>
                 </div>
                 <div className="bg-white p-4 rounded-2xl border border-slate-200">
-                  <p className="text-xs text-slate-500 font-semibold">No show</p>
-                  <p className="text-2xl font-extrabold text-red-600 mt-1">{metricas.noShow}</p>
+                  <p className="text-[11px] text-slate-500 font-semibold">No show</p>
+                  <p className="text-2xl font-extrabold text-red-600 mt-1">
+                    {metricas.noShow}
+                    <span className="text-xs font-bold ml-1">({metricas.tasaNoShow}%)</span>
+                  </p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200">
-                  <h2 className="text-sm font-bold text-slate-800 mb-3">Citas por Modelo</h2>
-                  <div className="h-64">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={metricas.graficaModelos}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="modelo" />
-                        <YAxis allowDecimals={false} />
-                        <Tooltip />
-                        <Bar dataKey="cantidad" fill="#dc2626" radius={[6, 6, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
+                  <h2 className="text-sm font-bold text-slate-800 mb-3">
+                    Citas por Modelo ({periodoReporte.toUpperCase()})
+                  </h2>
+                  {metricas.graficaModelos.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-16 text-center">
+                      Aún no hay citas registradas en este periodo.
+                    </p>
+                  ) : (
+                    <div className="h-64">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={metricas.graficaModelos}>
+                          <CartesianGrid strokeDasharray="3 3" />
+                          <XAxis dataKey="modelo" />
+                          <YAxis allowDecimals={false} />
+                          <Tooltip />
+                          <Bar dataKey="cantidad" fill="#dc2626" radius={[6, 6, 0, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
                   <h2 className="text-sm font-bold text-slate-800">
-                    Área de Citas (4 Asesores)
+                    Área de Citas (4 Responsables)
                   </h2>
                   <div className="space-y-3">
                     {metricas.rendimientoAgentes.map((ag) => (
                       <div key={ag.nombre} className="space-y-1">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-bold text-slate-800">{ag.nombre}</span>
+                          <div>
+                            <div className="font-bold text-slate-800">{ag.nombre}</div>
+                            <div className="text-[10px] text-slate-400">{ag.rol}</div>
+                          </div>
                           <span className="font-extrabold text-slate-900">{ag.total} citas</span>
                         </div>
                         <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
@@ -1408,7 +1456,7 @@ export default function App() {
                           />
                         </div>
                         <div className="flex justify-between text-[11px] text-slate-500">
-                          <span>Recepción: {ag.tasa}%</span>
+                          <span>Recepción: {ag.recepcion} ({ag.tasa}%)</span>
                           <span>
                             Tarde: {ag.tarde} · No show: {ag.noShow}
                           </span>
@@ -1900,7 +1948,6 @@ export default function App() {
 
           {seccionActiva === 'inbox' && (
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden grid grid-cols-1 lg:grid-cols-3 min-h-[580px]">
-              {/* Columna izquierda: Lista de conversaciones */}
               <div className="border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col">
                 <div className="p-4 border-b border-slate-200 space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -1918,7 +1965,6 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* Buscar conversación */}
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
@@ -1930,7 +1976,6 @@ export default function App() {
                     />
                   </div>
 
-                  {/* Iniciar chat nuevo */}
                   <div className="flex gap-1.5">
                     <input
                       type="tel"
@@ -2010,7 +2055,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Columna derecha: Hilo de conversación + Envío */}
               <div className="lg:col-span-2 flex flex-col">
                 <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
                   <div>
@@ -2033,7 +2077,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Semáforo de ventana 24h + Selector manual */}
                   <div className="flex flex-wrap items-center gap-2">
                     {chatActivo && (
                       <span
@@ -2075,7 +2118,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Mensajes */}
                 <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#f8fafc] max-h-[410px]">
                   {mensajesChatActual.length === 0 ? (
                     <p className="text-xs text-slate-400 text-center py-12">
@@ -2126,7 +2168,6 @@ export default function App() {
                   <div ref={finMensajesRef} />
                 </div>
 
-                {/* Formulario de envío */}
                 <form
                   onSubmit={enviarMensajeWhatsApp}
                   className="p-3.5 border-t border-slate-200 bg-white space-y-2"
@@ -2171,6 +2212,137 @@ export default function App() {
             </div>
           )}
 
+          {seccionActiva === 'expedientes' && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Expediente de Clientes
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Busca por nombre, teléfono, placa, VIN o modelo del vehículo.
+                  </p>
+                </div>
+                <div className="relative w-full sm:w-80">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={busquedaExpediente}
+                    onChange={(e) => setBusquedaExpediente(e.target.value)}
+                    placeholder="Buscar placa, cliente, VIN o teléfono..."
+                    className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-red-500"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500">
+                      <th className="py-2.5 px-3">Cliente</th>
+                      <th className="py-2.5 px-3">Vehículo / Placa / VIN</th>
+                      <th className="py-2.5 px-3">Servicio / Fecha</th>
+                      <th className="py-2.5 px-3">Asesor</th>
+                      <th className="py-2.5 px-3">Estado</th>
+                      <th className="py-2.5 px-3">Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {expedientesFiltrados.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-slate-400">
+                          No se encontraron expedientes con "{busquedaExpediente}".
+                        </td>
+                      </tr>
+                    ) : (
+                      expedientesFiltrados.map((cita) => (
+                        <tr key={cita.id} className="border-b border-slate-100">
+                          <td className="py-2.5 px-3">
+                            <div className="font-bold text-slate-900">{cita.cliente_nombre}</div>
+                            <div className="text-slate-500">{cita.telefono}</div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-slate-800">
+                              {cita.modelo} {cita.placa ? `(${cita.placa})` : ''}
+                            </div>
+                            <div className="text-slate-500">VIN: {cita.vin || 'N/A'}</div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-slate-700">{cita.tipo_servicio}</div>
+                            <div className="text-slate-500">
+                              {cita.fecha_cita
+                                ? new Date(cita.fecha_cita).toLocaleDateString('es-MX', {
+                                    dateStyle: 'medium',
+                                  })
+                                : ''}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">{cita.agente_citas || 'Sin asignar'}</td>
+                          <td className="py-2.5 px-3 font-semibold">{cita.estado || 'Pendiente'}</td>
+                          <td className="py-2.5 px-3">
+                            {permisos.modulosPermitidos.includes('inbox') && (
+                              <button
+                                type="button"
+                                onClick={() => abrirChatDesdeCita(cita)}
+                                className="px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded-md font-semibold hover:bg-emerald-100"
+                              >
+                                WhatsApp
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {seccionActiva === 'agentes' && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Equipo de Citas
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Responsables activos del área y su desempeño en el corte actual ({periodoReporte}).
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {metricas.rendimientoAgentes.map((ag) => (
+                  <div
+                    key={ag.nombre}
+                    className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2"
+                  >
+                    <div>
+                      <div className="font-extrabold text-sm text-slate-900">{ag.nombre}</div>
+                      <div className="text-[11px] font-semibold text-red-600">{ag.rol}</div>
+                    </div>
+                    <div className="text-xs text-slate-700 space-y-1 pt-1 border-t border-slate-200">
+                      <div className="flex justify-between">
+                        <span>Citas asignadas:</span>
+                        <strong>{ag.total}</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>En recepción:</span>
+                        <strong className="text-emerald-600">
+                          {ag.recepcion} ({ag.tasa}%)
+                        </strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Tarde / No show:</span>
+                        <strong className="text-amber-600">
+                          {ag.tarde} / {ag.noShow}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {seccionActiva === 'bitacora' && (
             <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
               <h2 className="text-base font-extrabold text-slate-900">
@@ -2190,7 +2362,7 @@ export default function App() {
             </div>
           )}
 
-          {!['dashboard', 'agenda', 'recepcion', 'inbox', 'bitacora'].includes(seccionActiva) && (
+          {!['dashboard', 'agenda', 'recepcion', 'inbox', 'expedientes', 'agentes', 'bitacora'].includes(seccionActiva) && (
             <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-2">
               <h2 className="text-base font-extrabold text-slate-900">
                 {MENU_LATERAL.find((m) => m.id === seccionActiva)?.label}
